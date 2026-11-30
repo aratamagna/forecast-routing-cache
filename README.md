@@ -74,6 +74,32 @@ $env:ROUTING_API_TOKEN = "dev-token"; npx netlify-cli dev --offline
 # GET                                           → el JSON publicado
 ```
 
+## ¿Cuándo se actualizan los datos? (modelo de frescura)
+
+El sitio es **100% pasivo**: no consulta mercados, no computa régimen, no tiene cron propio. Solo **almacena y sirve** lo que el orquestador publica. Por diseño — el TimesFM y la lógica de ruteo viven en tu máquina, el sitio es solo el punto de exposición.
+
+```
+Task Scheduler (15 min) ──▶ orchestrator.py (local) ──▶ routing_cache.json (local)
+                                │                        │
+                                │  GET market-structure   └── fuente de verdad local
+                                ▼
+                        POST /api/routing ──▶ Netlify Blobs ──▶ GET lo sirve tal cual
+```
+
+- El cache publicado se actualiza **cada vez que corre el orquestador** (15 min una vez agendado). Entre corridas, el GET devuelve el último snapshot — sin cambios.
+- Si el orquestador deja de correr (o el server TimesFM local está caído), el sitio **sigue sirviendo el último snapshot**. La antigüedad es visible: `updated_at` en el JSON, y el dashboard marca `⚠ STALE` si supera ~30 min.
+- Un fetch fallido de un ticker **no cambia su ruteo** (outage-safe): el snapshot conserva el estado previo con el error marcado. Una caída de datos nunca desactiva un ticker.
+
+## Exposición
+
+| Ruta | Qué es | Consumidor |
+|---|---|---|
+| `GET /api/routing` | **El JSON crudo** — exactamente los bytes que publicó el orquestador (`Content-Type: application/json`, sin transformar, `no-store`). Esta es la función de datos, independiente del visualizador | motor de estado, scripts, el propio dashboard |
+| `POST /api/routing` | Publicación de snapshot (Bearer token, valida forma, cap 256KB) | orquestador |
+| `/` | **Visualizador** — HTML estático que hace `fetch('/api/routing')` cada 30s y renderiza. No tiene lógica de datos propia; consume el mismo contrato que tu motor de estado | humano |
+
+El motor de estado y el dashboard leen **el mismo endpoint** — una sola fuente de verdad, cero duplicación de lógica.
+
 ## Seguridad
 
 - **GET es público por diseño**: las decisiones de ruteo no son secretos (regímenes, estrategias, precios públicos). No hay claves ni P&L en el cache.

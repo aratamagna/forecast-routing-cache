@@ -89,6 +89,15 @@ async function refresh() {
     const t = Object.values(cache.tickers ?? {}).sort((a,b) => (b.active - a.active) || a.symbol.localeCompare(b.symbol));
 
     meta.textContent = `updated ${ago(cache.updated_at)} · v${cache.version ?? '?'}`;
+    // Staleness: the site is passive — it serves the last snapshot the
+    // orchestrator pushed. Expected cadence 15 min; warn past 30.
+    const ageS = cache.updated_at ? (Date.now() - new Date(cache.updated_at).getTime()) / 1000 : null;
+    if (ageS != null && ageS > 1800) {
+      meta.textContent = `⚠ STALE — updated ${ago(cache.updated_at)} hace (cadencia esperada del orquestador: 15 min)`;
+      meta.style.color = 'var(--down)';
+    } else {
+      meta.style.color = '';
+    }
     chips.innerHTML = (cache.active_list ?? []).length
       ? cache.active_list.map(s => `<span class="chip">${s}</span>`).join('')
       : '<span class="chip none">sin tickers activos</span>';
