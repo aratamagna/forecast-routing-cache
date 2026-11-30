@@ -29,7 +29,7 @@ Schema del cache (producido por `orchestrator.py`):
 {
   "version": 1,
   "updated_at": "<ISO>",
-  "tickers": { "<SYM>": { "active": bool, "strategy": "...|null", "armed_strategies": [],
+  "tickers": { "<SYM>": { "symbol": "<SYM>", "active": bool, "strategy": "...|null", "armed_strategies": [],
     "regime": "<estable>", "pending": "n/N|null", "forecast": {...}, "market": {...},
     "stable_since": "<ISO>", "updated_at": "<ISO>" } },
   "active_list": ["ETH-USDC"],

@@ -86,7 +86,12 @@ async function refresh() {
     const res = await fetch('/api/routing', { cache: 'no-store' });
     if (!res.ok) throw new Error(res.status === 404 ? 'cache vacío — el orquestador aún no ha publicado' : `HTTP ${res.status}`);
     const cache = await res.json();
-    const t = Object.values(cache.tickers ?? {}).sort((a,b) => (b.active - a.active) || a.symbol.localeCompare(b.symbol));
+    // Object.entries: the cache keys tickers by symbol — attach it to each
+    // row defensively (older snapshots published before the field existed
+    // don't carry `symbol` inside the entry).
+    const t = Object.entries(cache.tickers ?? {})
+      .map(([sym, e]) => ({ ...e, symbol: sym }))
+      .sort((a, b) => (b.active - a.active) || a.symbol.localeCompare(b.symbol));
 
     meta.textContent = `updated ${ago(cache.updated_at)} · v${cache.version ?? '?'}`;
     // Staleness: the site is passive — it serves the last snapshot the
