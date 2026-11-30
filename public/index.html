@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forecast Routing Cache</title>
+<style>
+  :root {
+    --bg: #0b0e14; --panel: #12161f; --panel2: #171c28; --border: #232b3b;
+    --text: #dbe4f3; --muted: #8b98ad; --accent: #4f8cff;
+    --up: #00e676; --down: #ef5350; --warn: #f7a35c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 13px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 18px 24px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  h1 span { color: var(--muted); font-weight: 400; }
+  #meta { color: var(--muted); font-size: 11.5px; }
+  #chips { padding: 14px 24px 0; display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--up); color: var(--up); border-radius: 12px;
+    padding: 3px 10px; font-size: 11.5px; background: rgba(0,230,118,.08); }
+  .chip.none { border-color: var(--border); color: var(--muted); background: none; }
+  main { padding: 16px 24px 40px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+  th, td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; }
+  th:first-child, td:first-child { text-align: left; }
+  tr:last-child td { border-bottom: none; }
+  td.v { color: var(--text); font-variant-numeric: tabular-nums; }
+  tr.inactive td { opacity: .55; }
+  tr:hover td { background: var(--panel2); }
+  .badge { padding: 2px 8px; border-radius: 10px; font-size: 10.5px; border: 1px solid var(--border); }
+  .badge.on { color: var(--up); border-color: var(--up); }
+  .badge.off { color: var(--muted); }
+  .strategy { color: var(--accent); }
+  .regime-up { color: var(--up); } .regime-down { color: var(--down); }
+  .regime-range { color: var(--warn); } .regime-trans { color: var(--muted); }
+  .trend-u { color: var(--up); } .trend-d { color: var(--down); } .trend-f { color: var(--muted); }
+  #state { padding: 24px; text-align: center; color: var(--muted); }
+  #err { color: var(--down); }
+  footer { padding: 0 24px 24px; color: var(--muted); font-size: 11px; }
+  @media (max-width: 900px) { th.hide-sm, td.hide-sm { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Forecast Routing Cache <span>· regime router → state engine</span></h1>
+  <div id="meta">—</div>
+</header>
+<div id="chips"></div>
+<main>
+  <div id="state">cargando…</div>
+  <table id="tbl" style="display:none">
+    <thead><tr>
+      <th>ticker</th><th>active</th><th>strategy</th><th>regime</th>
+      <th>precio</th><th>rsi</th><th class="hide-sm">trends</th>
+      <th class="hide-sm">dist S/R %</th><th class="hide-sm">forecast</th>
+      <th>updated</th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</main>
+<footer>GET /api/routing devuelve el routing_cache.json crudo (input del motor de estado) · POST requiere token (orquestador) · auto-refresh 30s</footer>
+<script>
+const fmt = (v, d=2) => v == null ? '—' : Number(v).toFixed(d);
+const px  = v => v == null ? '—' : (v >= 1000 ? Number(v).toLocaleString('en', {maximumFractionDigits:1})
+                                  : v >= 1 ? fmt(v, 2) : v.toExponential(2));
+const ago = ts => { if (!ts) return '—';
+  const s = Math.max(0, (Date.now() - new Date(ts).getTime()) / 1000);
+  return s < 60 ? `${s|0}s` : s < 3600 ? `${s/60|0}m` : `${s/3600|0}h`; };
+
+function regimeCls(r) { return 'regime-' + (r?.includes('up') ? 'up' : r === 'downtrend' ? 'down'
+  : r === 'ranging' ? 'range' : 'trans'); }
+function trendSpans(t) { return ['15m','1h','6h'].map(tf => {
+  const v = t?.[tf] ?? 'flat';
+  return `<span class="trend-${v[0]}">${v[0].toUpperCase()}</span>`; }).join(' / '); }
+
+async function refresh() {
+  const meta = document.getElementById('meta'), chips = document.getElementById('chips'),
+        state = document.getElementById('state'), tbl = document.getElementById('tbl'),
+        rows = document.getElementById('rows');
+  try {
+    const res = await fetch('/api/routing', { cache: 'no-store' });
+    if (!res.ok) throw new Error(res.status === 404 ? 'cache vacío — el orquestador aún no ha publicado' : `HTTP ${res.status}`);
+    const cache = await res.json();
+    const t = Object.values(cache.tickers ?? {}).sort((a,b) => (b.active - a.active) || a.symbol.localeCompare(b.symbol));
+
+    meta.textContent = `updated ${ago(cache.updated_at)} · v${cache.version ?? '?'}`;
+    chips.innerHTML = (cache.active_list ?? []).length
+      ? cache.active_list.map(s => `<span class="chip">${s}</span>`).join('')
+      : '<span class="chip none">sin tickers activos</span>';
+
+    rows.innerHTML = t.map(e => `
+      <tr class="${e.active ? '' : 'inactive'}">
+        <td class="v">${e.symbol}</td>
+        <td><span class="badge ${e.active ? 'on' : 'off'}">${e.active ? 'ACTIVE' : 'STAND DOWN'}</span></td>
+        <td class="strategy">${e.strategy ?? (e.pending ? `⏳ ${e.pending}` : '—')}</td>
+        <td class="${regimeCls(e.regime)}">${e.regime ?? '—'}</td>
+        <td class="v">${px(e.market?.price)}</td>
+        <td class="v">${fmt(e.market?.rsi, 0)}</td>
+        <td class="hide-sm v">${trendSpans(e.market?.trends)}</td>
+        <td class="hide-sm v">${fmt(e.market?.distance_to_support_pct, 1)} / ${fmt(e.market?.distance_to_resistance_pct, 1)}</td>
+        <td class="hide-sm v">${e.forecast?.direction_detail ?? '—'} ${fmt(e.forecast?.change_pct, 2)}% (c ${fmt(e.forecast?.confidence, 2)})</td>
+        <td class="v">${ago(e.updated_at)}</td>
+      </tr>`).join('');
+
+    state.style.display = 'none'; tbl.style.display = '';
+  } catch (e) {
+    tbl.style.display = 'none'; state.style.display = ''; state.id = 'err'; state.textContent = '⚠ ' + e.message;
+  }
+}
+refresh();
+setInterval(refresh, 30000);
+</script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "name": "forecast-routing-cache",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Static site exposing the regime-routing cache (routing_cache.json) via Netlify Blobs — public GET for state engines, token-authed POST for the orchestrator.",
+  "dependencies": {
+    "@netlify/blobs": "^11.1.4"
+  }
+}
