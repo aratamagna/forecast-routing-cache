@@ -22,6 +22,12 @@ El cache **nunca toca la flota desplegada** — es un contrato de solo lectura: 
 |---|---|---|---|
 | `GET` | `/api/routing` | pública | Devuelve el `routing_cache.json` crudo (schema v1). 404 mientras el orquestador no haya publicado nada |
 | `POST` | `/api/routing` | `Authorization: Bearer $ROUTING_API_TOKEN` | Publica un snapshot del cache. Valida JSON + campos `version`/`tickers`; máx 256KB |
+| `GET` | `/api/forecasts` | pública | Historial de forecasts de TimesFM para la comparativa forecast-vs-real. Params: `?symbol=SOL-USDC` (filtra), `?limit=N` (últimas N corridas, default 96, cap 192 = 48h) |
+| `POST` | `/api/forecasts` | `Authorization: Bearer $ROUTING_API_TOKEN` | Publica un **batch** por corrida del orquestador: `{ ts, tickers: { SYM: { as_of, horizon, step_minutes, price, point[], lower[], upper[] } } }`. Upsert por `ts`, retención 192 batches |
+
+### Comparativa forecast vs real (`/comparativa`)
+
+Cada corrida del orquestador guarda el forecast crudo (path puntual + banda q0.1-q0.9 + precio de emisión). Las corridas posteriores traen el precio real — `comparativa.html` cruza cada paso k del forecast (`as_of + k·step`) contra la corrida cuyo `as_of` ≈ objetivo (±½ paso) y calcula por ticker: MAE, % dirección correcta y % dentro de la banda 80% a +1h y +6h.
 
 Schema del cache (producido por `orchestrator.py`):
 

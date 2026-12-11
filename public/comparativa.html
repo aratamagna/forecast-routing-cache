@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comparativa forecast vs real — TimesFM</title>
+<style>
+  :root {
+    --bg: #0b0e14; --panel: #12161f; --panel2: #171c28; --border: #232b3b;
+    --text: #dbe4f3; --muted: #8b98ad; --accent: #4f8cff;
+    --up: #00e676; --down: #ef5350; --warn: #f7a35c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 13px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 18px 24px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  h1 span { color: var(--muted); font-weight: 400; }
+  #meta { color: var(--muted); font-size: 11.5px; }
+  header a { color: var(--accent); text-decoration: none; font-size: 12px; }
+  main { padding: 16px 24px 40px; }
+  #state { padding: 24px; text-align: center; color: var(--muted); }
+  #err { color: var(--down); }
+  .sym { margin-bottom: 28px; }
+  .sym h2 { font-size: 13px; margin: 0 0 6px; color: var(--accent); }
+  .summary { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .metric { border: 1px solid var(--border); background: var(--panel); border-radius: 8px;
+    padding: 4px 10px; font-size: 11px; color: var(--muted); }
+  .metric b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+  th, td { padding: 6px 10px; text-align: right; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 500; font-size: 10.5px; text-transform: uppercase; }
+  th:first-child, td:first-child { text-align: left; }
+  tr:last-child td { border-bottom: none; }
+  td.v { font-variant-numeric: tabular-nums; }
+  tr:hover td { background: var(--panel2); }
+  .ok { color: var(--up); } .bad { color: var(--down); } .flat { color: var(--muted); }
+  footer { padding: 0 24px 24px; color: var(--muted); font-size: 11px; }
+  @media (max-width: 900px) { th.hide-sm, td.hide-sm { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Comparativa <span>· forecast TimesFM vs precio real</span></h1>
+  <div>
+    <span id="meta">—</span> · <a href="/">← routing</a>
+  </div>
+</header>
+<main>
+  <div id="state">cargando…</div>
+  <div id="out"></div>
+</main>
+<footer>
+  "real" = precio de cierre 15m de la corrida cuyo as_of ≈ objetivo (±½ paso) ·
+  fuente: GET /api/forecasts (blobs, retención 48h) · refresco manual
+</footer>
+<script>
+const LIMIT = 192;               // 48h de corridas de 15 min
+const H_STEPS = [4, 24];         // pasos evaluados: 4 = 1h, 24 = 6h (step 15m)
+
+const fmt = (v, d = 2) => v == null ? '—' : Number(v).toFixed(d);
+const px = v => v == null ? '—' : (Math.abs(v) >= 1000 ? Number(v).toLocaleString('en', { maximumFractionDigits: 1 })
+  : Math.abs(v) >= 1 ? fmt(v, 3) : Math.abs(v) >= 0.01 ? fmt(v, 5) : v.toExponential(2));
+const pct = (v, d = 2) => v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(d)}%`;
+const hm = ts => ts ? new Date(ts).toISOString().slice(11, 16) + 'z' : '—';
+
+function errCls(v) { return v > 0.05 ? 'bad' : v < -0.05 ? 'ok' : 'flat'; }
+function dirMark(pred, price, real) {
+  if (pred == null || real == null) return '—';
+  const dp = pred - price, dr = real - price, eps = price * 0.0005;
+  if (Math.abs(dr) < eps || Math.abs(dp) < eps) return '<span class="flat">≈</span>';
+  return Math.sign(dp) === Math.sign(dr) ? '<span class="ok">✓</span>' : '<span class="bad">✗</span>';
+}
+function bandMark(real, lo, hi) {
+  if (real == null || lo == null || hi == null) return '—';
+  return (real >= lo && real <= hi) ? '<span class="ok">✓</span>' : '<span class="bad">✗</span>';
+}
+
+// nearest realized price for a target timestamp (±½ step of a 15m grid)
+function makeLookup(recs, stepMs) {
+  const times = recs.map(r => r.asOfMs);
+  return (target) => {
+    let lo = 0, hi = times.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; (times[mid] < target ? lo = mid : hi = mid); }
+    const dLo = Math.abs(times[lo] - target), dHi = Math.abs(times[hi] - target);
+    const i = dLo <= dHi ? lo : hi;
+    return Math.abs(times[i] - target) <= stepMs / 2 ? recs[i].price : null;
+  };
+}
+
+function render(doc) {
+  const out = document.getElementById('out');
+  out.innerHTML = '';
+  const batches = doc.batches ?? [];
+  if (!batches.length) { out.innerHTML = '<div id="state">sin datos</div>'; return; }
+
+  const symbols = [...new Set(batches.flatMap(b => Object.keys(b.tickers)))].sort();
+
+  for (const sym of symbols) {
+    const recs = batches
+      .filter(b => b.tickers[sym])
+      .map(b => {
+        const t = b.tickers[sym];
+        return {
+          asOfMs: Date.parse(t.as_of || b.ts),
+          ts: b.ts, price: t.price, point: t.point ?? [],
+          lower: t.lower ?? [], upper: t.upper ?? [],
+          horizon: t.horizon ?? (t.point?.length ?? 0),
+          step: (t.step_minutes ?? 15) * 60000,
+        };
+      })
+      .sort((a, b) => a.asOfMs - b.asOfMs);
+    const look = makeLookup(recs, recs[0]?.step ?? 900000);
+
+    // evaluate every issued forecast at each horizon step
+    const evals = [4, 24].map(k => ({ k, rows: [], mae: null, dirOk: null, inBand: null }));
+    for (const r of recs) {
+      for (const ev of evals) {
+        const k = ev.k;
+        if (k > r.point.length) { ev.k = Math.min(ev.k, r.point.length); continue; }
+        const pred = r.point[k - 1];
+        const real = look(r.asOfMs + k * r.step);
+        if (real == null) continue;
+        const errPct = (pred - real) / real * 100;
+        ev.rows.push({ r, k, pred, real, errPct,
+          lo: r.lower[k - 1] ?? null, hi: r.upper[k - 1] ?? null });
+      }
+    }
+    for (const ev of evals) {
+      if (ev.rows.length) {
+        ev.mae = ev.rows.reduce((s, x) => s + Math.abs(x.errPct), 0) / ev.rows.length;
+        ev.dirOk = ev.rows.filter(x => Math.sign(x.pred - x.r.price) === Math.sign(x.real - x.r.price)
+          && Math.abs(x.real - x.r.price) > x.r.price * 0.0005
+          && Math.abs(x.pred - x.r.price) > x.r.price * 0.0005).length / ev.rows.length * 100;
+        ev.inBand = ev.rows.filter(x => x.real >= x.lo && x.real <= x.hi).length / ev.rows.length * 100;
+      }
+    }
+
+    const sec = document.createElement('div');
+    sec.className = 'sym';
+    sec.innerHTML = `
+      <h2>${sym} <span style="color:var(--muted)">· ${recs.length} forecasts emitidos (últimas 48h)</span></h2>
+      <div class="summary">
+        ${evals.map(ev => {
+          const h = (ev.k * (recs[0]?.step ?? 900000) / 3600000);
+          return `<span class="metric">+${h}h · <b>MAE ${ev.mae == null ? '—' : ev.mae.toFixed(2) + '%'}</b></span>
+                  <span class="metric">dirección <b>${ev.dirOk == null ? '—' : ev.dirOk.toFixed(0) + '%'}</b></span>
+                  <span class="metric">en banda 80% <b>${ev.inBand == null ? '—' : ev.inBand.toFixed(0) + '%'}</b> (${ev.rows.length} eval.)</span>`;
+        }).join('')}
+      </div>
+      <table><thead><tr>
+        <th>emisión</th><th>precio</th>
+        <th>pred +1h</th><th>real +1h</th><th>err</th><th class="hide-sm">dir</th>
+        <th>pred +6h</th><th>real +6h</th><th>err</th><th class="hide-sm">dir</th><th class="hide-sm">banda 6h</th>
+      </tr></thead><tbody>
+        ${evals.length ? '' : ''}
+        ${(function () {
+          const byIssue = new Map();
+          for (const ev of evals) for (const x of ev.rows) {
+            if (!byIssue.has(x.r.asOfMs)) byIssue.set(x.r.asOfMs, {});
+            byIssue.get(x.r.asOfMs)[ev.k] = x;
+          }
+          return [...byIssue.entries()].sort((a, b) => b[0] - a[0]).slice(0, 24).map(([ms, e]) => {
+            const r = e[4]?.r ?? e[24]?.r;
+            const x1 = e[4], x6 = e[24];
+            return `<tr>
+              <td class="v">${hm(r.asOfMs)}</td><td class="v">${px(r.price)}</td>
+              <td class="v">${x1 ? px(x1.pred) : '—'}</td><td class="v">${x1 ? px(x1.real) : '—'}</td>
+              <td class="v ${x1 ? errCls(x1.errPct) : ''}">${x1 ? pct(x1.errPct) : '—'}</td>
+              <td class="hide-sm">${x1 ? dirMark(x1.pred, x1.r.price, x1.real) : '—'}</td>
+              <td class="v">${x6 ? px(x6.pred) : '—'}</td><td class="v">${x6 ? px(x6.real) : '—'}</td>
+              <td class="v ${x6 ? errCls(x6.errPct) : ''}">${x6 ? pct(x6.errPct) : '—'}</td>
+              <td class="hide-sm">${x6 ? dirMark(x6.pred, x6.r.price, x6.real) : '—'}</td>
+              <td class="hide-sm">${x6 ? bandMark(x6.real, x6.lo, x6.hi) : '—'}</td>
+            </tr>`;
+          }).join('');
+        })()}
+      </tbody></table>`;
+    out.appendChild(sec);
+  }
+}
+
+async function load() {
+  const meta = document.getElementById('meta'), state = document.getElementById('state');
+  try {
+    const res = await fetch(`/api/forecasts?limit=${LIMIT}`, { cache: 'no-store' });
+    if (res.status === 404) throw new Error('sin historial todavía — el orquestador aún no ha publicado');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const doc = await res.json();
+    state.style.display = 'none';
+    meta.textContent = `${doc.count} corridas (cap ${doc.max_batches}) · actualizado ${hm(new Date().toISOString())}`;
+    render(doc);
+  } catch (e) {
+    state.style.display = ''; state.id = 'err'; state.textContent = '⚠ ' + e.message;
+  }
+}
+load();
+</script>
+</body>
+</html>
