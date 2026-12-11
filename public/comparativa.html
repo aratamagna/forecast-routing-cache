@@ -119,15 +119,16 @@ function render(doc) {
     for (const r of recs) {
       for (const ev of evals) {
         const k = ev.k;
-        if (k > r.point.length) { ev.k = Math.min(ev.k, r.point.length); continue; }
-        const pred = r.point[k - 1];
+        if (k > r.point.length) continue;   // shorter horizon — nothing to evaluate
         const real = look(r.asOfMs + k * r.step);
-        if (real == null) continue;
+        if (real == null) continue;         // not enough elapsed time / missing run
+        const pred = r.point[k - 1];
         const errPct = (pred - real) / real * 100;
         ev.rows.push({ r, k, pred, real, errPct,
           lo: r.lower[k - 1] ?? null, hi: r.upper[k - 1] ?? null });
       }
     }
+    const evalByKey = new Map(evals.flatMap(ev => ev.rows.map(x => [x.r.asOfMs + ':' + x.k, x])));
     for (const ev of evals) {
       if (ev.rows.length) {
         ev.mae = ev.rows.reduce((s, x) => s + Math.abs(x.errPct), 0) / ev.rows.length;
@@ -155,25 +156,27 @@ function render(doc) {
         <th>pred +1h</th><th>real +1h</th><th>err</th><th class="hide-sm">dir</th>
         <th>pred +6h</th><th>real +6h</th><th>err</th><th class="hide-sm">dir</th><th class="hide-sm">banda 6h</th>
       </tr></thead><tbody>
-        ${evals.length ? '' : ''}
         ${(function () {
-          const byIssue = new Map();
-          for (const ev of evals) for (const x of ev.rows) {
-            if (!byIssue.has(x.r.asOfMs)) byIssue.set(x.r.asOfMs, {});
-            byIssue.get(x.r.asOfMs)[ev.k] = x;
-          }
-          return [...byIssue.entries()].sort((a, b) => b[0] - a[0]).slice(0, 24).map(([ms, e]) => {
-            const r = e[4]?.r ?? e[24]?.r;
-            const x1 = e[4], x6 = e[24];
+          // one row per ISSUED forecast — real/err show "pend" until the
+          // target time (as_of + k·step) has a later batch with a price
+          return recs.slice(-24).reverse().map(r => {
+            const cell = k => {
+              const pred = r.point.length >= k ? r.point[k - 1] : null;
+              const x = evalByKey.get(r.asOfMs + ':' + k) ?? null;
+              return { pred, x };
+            };
+            const c1 = cell(4), c6 = cell(24);
             return `<tr>
               <td class="v">${hm(r.asOfMs)}</td><td class="v">${px(r.price)}</td>
-              <td class="v">${x1 ? px(x1.pred) : '—'}</td><td class="v">${x1 ? px(x1.real) : '—'}</td>
-              <td class="v ${x1 ? errCls(x1.errPct) : ''}">${x1 ? pct(x1.errPct) : '—'}</td>
-              <td class="hide-sm">${x1 ? dirMark(x1.pred, x1.r.price, x1.real) : '—'}</td>
-              <td class="v">${x6 ? px(x6.pred) : '—'}</td><td class="v">${x6 ? px(x6.real) : '—'}</td>
-              <td class="v ${x6 ? errCls(x6.errPct) : ''}">${x6 ? pct(x6.errPct) : '—'}</td>
-              <td class="hide-sm">${x6 ? dirMark(x6.pred, x6.r.price, x6.real) : '—'}</td>
-              <td class="hide-sm">${x6 ? bandMark(x6.real, x6.lo, x6.hi) : '—'}</td>
+              <td class="v">${c1.pred != null ? px(c1.pred) : '—'}</td>
+              <td class="v">${c1.x ? px(c1.x.real) : '<span class="flat">pend</span>'}</td>
+              <td class="v ${c1.x ? errCls(c1.x.errPct) : ''}">${c1.x ? pct(c1.x.errPct) : '—'}</td>
+              <td class="hide-sm">${c1.x ? dirMark(c1.pred, r.price, c1.x.real) : '—'}</td>
+              <td class="v">${c6.pred != null ? px(c6.pred) : '—'}</td>
+              <td class="v">${c6.x ? px(c6.x.real) : '<span class="flat">pend</span>'}</td>
+              <td class="v ${c6.x ? errCls(c6.x.errPct) : ''}">${c6.x ? pct(c6.x.errPct) : '—'}</td>
+              <td class="hide-sm">${c6.x ? dirMark(c6.pred, r.price, c6.x.real) : '—'}</td>
+              <td class="hide-sm">${c6.x ? bandMark(c6.x.real, c6.x.lo, c6.x.hi) : '—'}</td>
             </tr>`;
           }).join('');
         })()}
